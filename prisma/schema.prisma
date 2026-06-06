@@ -1,0 +1,912 @@
+// =============================================================================
+// DevMarketplace — Prisma Schema
+// Production-grade database schema for developer digital asset marketplace
+// =============================================================================
+// Version: 1.0.0
+// Last Updated: 2026-05-22
+// =============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// =============================================================================
+// ENUMS
+// =============================================================================
+
+// User roles
+enum UserRole {
+  USER
+  ADMIN
+  SELLER
+}
+
+// Asset lifecycle status
+enum AssetStatus {
+  DRAFT
+  PENDING_REVIEW
+  TESTING
+  APPROVED
+  PUBLISHED
+  REJECTED
+  ARCHIVED
+  DEPRECATED
+}
+
+// Asset type classification
+enum AssetType {
+  AI_AGENT
+  PROMPT
+  CODE_SNIPPET
+  API_SERVICE
+  MODEL_CONFIG
+}
+
+// Transaction mode: how the asset is delivered to the buyer
+enum TransactionMode {
+  PACKAGE      // Seller uploads asset package, buyer downloads and self-deploys
+  API_SERVICE  // Seller deploys asset and exposes API, buyer pays per call
+  HOSTED       // Platform hosts the asset, buyer uses directly on platform
+}
+
+// Pricing model
+enum PriceType {
+  FREE
+  ONE_TIME     // One-time purchase
+  SUBSCRIPTION // Recurring subscription
+  PER_CALL     // Pay per API call
+}
+
+// Order lifecycle
+enum OrderStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  REFUNDED
+  FAILED
+  CANCELLED
+}
+
+// Payment method
+enum PaymentMethod {
+  WALLET       // Platform wallet balance
+  WECHAT       // WeChat Pay
+  ALIPAY       // Alipay
+  STRIPE       // Stripe (international)
+}
+
+// Payment status
+enum PaymentStatus {
+  PENDING
+  PROCESSING
+  SUCCEEDED
+  FAILED
+  REFUND_PENDING
+  REFUNDED
+}
+
+// Sandbox execution result
+enum SandboxResult {
+  QUEUED
+  RUNNING
+  PASSED
+  FAILED
+  TIMEOUT
+  ERROR
+  CANCELLED
+}
+
+// Notification delivery channel
+enum NotificationChannel {
+  IN_APP
+  EMAIL
+  SMS
+}
+
+// Notification status
+enum NotificationStatus {
+  UNREAD
+  READ
+  ARCHIVED
+}
+
+// Review decision
+enum ReviewDecision {
+  APPROVED
+  REJECTED
+  NEEDS_REVISION
+}
+
+// Subscription billing cycle
+enum BillingCycle {
+  MONTHLY
+  QUARTERLY
+  YEARLY
+}
+
+// Withdrawal request status
+enum WithdrawalStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+// Wallet transaction types
+enum WalletTransactionType {
+  DEPOSIT              // User deposits funds
+  PURCHASE             // User purchases an asset
+  REFUND               // Refund to user wallet
+  PLATFORM_COMMISSION  // Platform takes commission (negative)
+  SELLER_EARNING       // Seller receives earnings (positive)
+  WITHDRAWAL           // User withdraws funds
+  REFERRAL_BONUS       // Referral bonus
+}
+
+// =============================================================================
+// USER & AUTHENTICATION
+// =============================================================================
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  passwordHash  String
+  nickname      String
+  avatar        String?
+
+  // Role-based access control
+  role          UserRole  @default(USER)
+
+  // Timestamps
+  createdAt     DateTime  @default(now()) @db.Timestamp(0)
+  updatedAt     DateTime  @updatedAt @db.Timestamp(0)
+  deletedAt     DateTime? // Soft delete for compliance
+
+  // Profile fields
+  bio           String?   @db.Text
+  storeName     String?   // For SELLER role
+
+  // Seller metrics
+  totalSales    Int      @default(0)
+  totalEarnings Decimal? @db.Decimal(14, 2)
+
+  // Relations
+  sessions         Session[]
+  assets           Asset[]         @relation("SellerAssets")
+  orders           Order[]         @relation("BuyerOrders")
+  reviews          Review[]
+  favorites        Favorite[]
+  notifications    Notification[]
+  notificationPrefs NotificationPreference[]
+
+  // Wallet
+  walletTransactions WalletTransaction[]
+  withdrawals        Withdrawal[]
+  referralEarnings  ReferralEarning[]  @relation("Referrer")
+  referredBy         ReferralEarning?  @relation("ReferredUser")
+  referralCode       String?            @unique
+
+  // Seller dashboard data
+  sellerEarningsSummaries SellerEarningsSummary[]
+  sellerTaxInfo           SellerTaxInfo?
+  sellerProfile           SellerProfile?
+
+  // API keys (for sellers with API service assets)
+  apiKeys ApiKey[]
+
+  // Invitations sent
+  invitationsSent Invitation[] @relation("InvitationSender")
+  invitationsReceived Invitation[] @relation("InvitationReceiver")
+
+  @@index([email])
+  @@index([role])
+  @@index([deletedAt])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Token fields
+  accessToken  String   @unique
+  refreshToken String   @unique
+
+  // Session metadata
+  userAgent    String?
+  ipAddress    String?
+  expiresAt    DateTime
+  revokedAt    DateTime?
+
+  createdAt    DateTime @default(now()) @db.Timestamp(0)
+
+  @@index([userId])
+  @@index([accessToken])
+  @@index([refreshToken])
+  @@index([expiresAt])
+}
+
+// =============================================================================
+// CATEGORIES & TAGS (Hierarchical Taxonomy)
+// =============================================================================
+
+model Category {
+  id          String    @id @default(cuid())
+  name        String
+  slug        String    @unique
+  description String?   @db.Text
+  icon        String?   // Emoji or icon name
+
+  // Hierarchy (up to 3 levels: parent -> child -> grandchild)
+  parentId     String?
+  parent       Category?  @relation("CategoryHierarchy", fields: [parentId], references: [id])
+  children    Category[] @relation("CategoryHierarchy")
+
+  sortOrder   Int       @default(0)
+  isActive    Boolean   @default(true)
+
+  // Multi-tenancy (for future white-label support)
+  tenantId    String?
+
+  // Timestamps
+  createdAt   DateTime  @default(now()) @db.Timestamp(0)
+  updatedAt   DateTime  @updatedAt @db.Timestamp(0)
+
+  // Relations
+  assets      Asset[]
+
+  @@index([slug])
+  @@index([parentId])
+  @@index([tenantId])
+}
+
+model Tag {
+  id         String    @id @default(cuid())
+  name       String    @unique
+  slug       String    @unique
+  category   String?   // Tag category for grouping (e.g., "language", "framework")
+  usageCount Int       @default(0)
+
+  createdAt   DateTime  @default(now()) @db.Timestamp(0)
+  updatedAt   DateTime  @updatedAt @db.Timestamp(0)
+
+  // Relations
+  assets     AssetTag[]
+
+  @@index([slug])
+  @@index([usageCount])
+}
+
+model AssetTag {
+  assetId String
+  tagId   String
+  asset   Asset  @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  tag     Tag    @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([assetId, tagId])
+  @@index([tagId])
+}
+
+// =============================================================================
+// ASSETS
+// =============================================================================
+
+model Asset {
+  id           String      @id @default(cuid())
+  sellerId     String
+  seller       User        @relation("SellerAssets", fields: [sellerId], references: [id])
+
+  // Basic info
+  name         String
+  slug         String      @unique
+  description  String      @db.Text
+  longDescription String?  @db.Text // Markdown content
+
+  // Categorization
+  categoryId   String
+  category     Category    @relation(fields: [categoryId], references: [id])
+  tags         AssetTag[]
+
+  // Type and transaction modes
+  assetType    AssetType[]
+  transactionModes TransactionMode[]
+
+  // Pricing
+  priceType    PriceType[]
+  // Flexible pricing config stored as JSON
+  // Example: { "ONE_TIME": 99, "SUBSCRIPTION": { "MONTHLY": 29, "YEARLY": 249 }, "PER_CALL": { "pricePerCall": 0.1, "minimumCalls": 100 } }
+  pricingConfig Json?
+
+  // Status and lifecycle
+  status       AssetStatus @default(DRAFT)
+  currentVersion String?   @default("1.0.0")
+
+  // Version history
+  versions     AssetVersion[]
+
+  // Preview and media
+  previewImages String[]   // Array of image URLs
+  demoUrl       String?    // Demo/preview URL
+
+  // Files
+  fileUrl      String?    // Main download file URL (encrypted S3 URL)
+  fileSize     Int?       // File size in bytes
+  fileHash     String?    // SHA-256 hash for integrity verification
+
+  // Statistics
+  downloadCount Int       @default(0)
+  viewCount     Int       @default(0)
+  rating        Decimal?  @db.Decimal(3, 2)
+  reviewCount   Int       @default(0)
+
+  // Asset dependencies (some assets depend on others)
+  dependencies AssetDependency[] @relation("DependentAssets")
+  dependedBys  AssetDependency[] @relation("BaseAssets")
+
+  // Licensing
+  licenseType  String?   // e.g., "MIT", "Apache-2.0", "Proprietary"
+  licenseUrl   String?
+
+  // Sandbox test status
+  lastTestAt   DateTime?
+  lastTestResult SandboxResult?
+
+  // Timestamps
+  createdAt    DateTime   @default(now()) @db.Timestamp(0)
+  updatedAt    DateTime   @updatedAt @db.Timestamp(0)
+  publishedAt  DateTime?
+  deletedAt    DateTime?  // Soft delete
+
+  // Review info
+  reviewedAt   DateTime?
+  reviewedBy   String?    // Admin user ID
+  reviewNote   String?
+
+  @@index([sellerId])
+  @@index([categoryId])
+  @@index([status])
+  @@index([slug])
+  @@index([publishedAt])
+  @@index([deletedAt])
+  @@index([rating])
+  // Full-text search index
+  @@index([name, description], type: FullText)
+}
+
+model AssetVersion {
+  id            String    @id @default(cuid())
+  assetId       String
+  asset         Asset     @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  version       String    // Semantic version: "1.0.0"
+  changelog     String?   @db.Text
+
+  // File info
+  fileUrl       String    // Version-specific file URL
+  fileSize      Int?      // bytes
+  fileHash      String?   // SHA-256
+
+  // Test report
+  testReportUrl String?
+  testResult    SandboxResult?
+
+  // Status
+  status        AssetStatus @default(DRAFT)
+
+  // Timestamps
+  createdAt     DateTime   @default(now()) @db.Timestamp(0)
+  publishedAt   DateTime?
+
+  @@index([assetId])
+  @@index([version])
+}
+
+model AssetDependency {
+  id           String  @id @default(cuid())
+  assetId      String  // The asset that has dependencies
+  asset        Asset   @relation("DependentAssets", fields: [assetId], references: [id], onDelete: Cascade)
+  dependsOnId  String  // The asset it depends on
+  dependsOn    Asset   @relation("BaseAssets", fields: [dependsOnId], references: [id], onDelete: Cascade)
+
+  versionRange String? // e.g., ">=1.0.0,<2.0.0"
+
+  @@unique([assetId, dependsOnId])
+  @@index([dependsOnId])
+}
+
+// =============================================================================
+// ORDERS & TRANSACTIONS
+// =============================================================================
+
+model Order {
+  id            String      @id @default(cuid())
+  orderNumber   String      @unique // Human-readable order number: "ORD-20260522-XXXX"
+
+  buyerId       String
+  buyer         User        @relation("BuyerOrders", fields: [buyerId], references: [id])
+
+  assetId       String
+  assetVersionId String?
+
+  // Pricing
+  unitPrice     Decimal     @db.Decimal(14, 2)
+  quantity      Int         @default(1)
+  totalAmount   Decimal     @db.Decimal(14, 2)
+  platformFee   Decimal     @db.Decimal(14, 2)
+  sellerAmount  Decimal     @db.Decimal(14, 2)
+
+  // Status
+  status        OrderStatus @default(PENDING)
+
+  // Payment
+  paymentMethod PaymentMethod?
+  paymentStatus PaymentStatus @default(PENDING)
+  paymentId     String?    // External payment provider transaction ID
+
+  // Discount
+  discountCode  String?
+  discountAmount Decimal?  @db.Decimal(14, 2)
+
+  // Subscription tracking (for subscription orders)
+  subscriptionId String?
+
+  // Timestamps
+  createdAt      DateTime   @default(now()) @db.Timestamp(0)
+  updatedAt      DateTime   @updatedAt @db.Timestamp(0)
+  paidAt         DateTime?
+
+  // Relations
+  transactions   WalletTransaction[]
+  review         Review?
+
+  @@index([buyerId])
+  @@index([assetId])
+  @@index([status])
+  @@index([orderNumber])
+  @@index([createdAt])
+}
+
+model Subscription {
+  id              String       @id @default(cuid())
+  userId          String
+  assetId         String
+  billingCycle    BillingCycle
+  price           Decimal      @db.Decimal(14, 2)
+
+  status          String       @default("active") // active, cancelled, expired, paused
+
+  // Current period
+  currentPeriodStart DateTime
+  currentPeriodEnd   DateTime
+
+  // Cancellation
+  cancelledAt     DateTime?
+  cancellationReason String?
+
+  // Payment method
+  paymentMethod   PaymentMethod
+  paymentMethodId String?    // External subscription ID
+
+  createdAt       DateTime     @default(now()) @db.Timestamp(0)
+  updatedAt       DateTime     @updatedAt @db.Timestamp(0)
+
+  @@index([userId])
+  @@index([assetId])
+  @@index([status])
+}
+
+model Review {
+  id        String    @id @default(cuid())
+  orderId   String    @unique
+  order     Order     @relation(fields: [orderId], references: [id])
+
+  assetId   String
+  userId    String
+  user      User      @relation(fields: [userId], references: [id])
+
+  rating    Int      // 1-5 stars
+  content   String?  @db.Text
+
+  // Review decision (for moderation)
+  decision  ReviewDecision?
+  moderatedAt DateTime?
+  moderatedBy String?
+
+  createdAt DateTime @default(now()) @db.Timestamp(0)
+  updatedAt DateTime @updatedAt @db.Timestamp(0)
+
+  @@index([assetId])
+  @@index([userId])
+  @@index([rating])
+}
+
+// =============================================================================
+// WALLET & PAYOUTS
+// =============================================================================
+
+model WalletTransaction {
+  id          String             @id @default(cuid())
+  userId      String
+  user        User               @relation(fields: [userId], references: [id])
+
+  type        WalletTransactionType
+  amount      Decimal            @db.Decimal(14, 2)
+  balanceAfter Decimal           @db.Decimal(14, 2) // Balance after this transaction
+
+  // Reference info
+  orderId     String?
+  order       Order?             @relation(fields: [orderId], references: [id])
+  description String?
+
+  status      String             @default("completed") // pending, completed, failed
+
+  createdAt   DateTime           @default(now()) @db.Timestamp(0)
+
+  @@index([userId])
+  @@index([type])
+  @@index([createdAt])
+}
+
+model Withdrawal {
+  id          String            @id @default(cuid())
+  userId      String
+  user        User               @relation(fields: [userId], references: [id])
+
+  amount      Decimal            @db.Decimal(14, 2)
+  fee         Decimal            @db.Decimal(14, 2)
+  netAmount   Decimal            @db.Decimal(14, 2)
+
+  // Withdrawal method
+  method      String             // wechat, alipay, bank_transfer
+  recipientId String?           // Account ID for the withdrawal method
+
+  status      WithdrawalStatus @default(PENDING)
+
+  // Processing info
+  processedAt DateTime?
+  failureReason String?
+
+  createdAt   DateTime          @default(now()) @db.Timestamp(0)
+  updatedAt   DateTime          @updatedAt @db.Timestamp(0)
+
+  @@index([userId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+// =============================================================================
+// REFERRAL SYSTEM
+// =============================================================================
+
+model ReferralEarning {
+  id           String   @id @default(cuid())
+  referrerId   String
+  referrer     User     @relation("Referrer", fields: [referrerId], references: [id])
+  referredId   String
+  referred     User     @relation("ReferredUser", fields: [referredId], references: [id])
+
+  orderId     String?  // The order that triggered the earning
+  amount       Decimal  @db.Decimal(14, 2)
+
+  createdAt    DateTime @default(now()) @db.Timestamp(0)
+
+  @@index([referrerId])
+  @@index([referredId])
+}
+
+model Invitation {
+  id           String   @id @default(cuid())
+  code         String   @unique
+  senderId     String
+  sender       User     @relation("InvitationSender", fields: [senderId], references: [id])
+  receiverId   String?
+  receiver     User?    @relation("InvitationReceiver", fields: [receiverId], references: [id])
+
+  status       String   @default("pending") // pending, accepted, expired
+
+  createdAt    DateTime @default(now()) @db.Timestamp(0)
+  expiresAt    DateTime
+  acceptedAt   DateTime?
+
+  @@index([code])
+  @@index([senderId])
+  @@index([receiverId])
+}
+
+// =============================================================================
+// API KEYS (for sellers with API service assets)
+// =============================================================================
+
+model ApiKey {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id])
+
+  name         String   // Descriptive name for the key
+  keyHash      String   @unique // SHA-256 hash of the actual key
+  prefix       String   // First 8 chars for identification
+
+  // Asset association
+  assetId      String?  // Optional: restrict to specific asset
+
+  // Rate limiting
+  rateLimit    Int      @default(100) // requests per minute
+
+  // Status
+  isActive     Boolean  @default(true)
+  lastUsedAt   DateTime?
+
+  createdAt    DateTime @default(now()) @db.Timestamp(0)
+  expiresAt    DateTime?
+
+  @@index([userId])
+  @@index([keyHash])
+  @@index([assetId])
+}
+
+// =============================================================================
+// SANDBOX EXECUTION
+// =============================================================================
+
+model SandboxRun {
+  id            String        @id @default(cuid())
+  assetId       String
+  assetVersionId String?
+
+  // Who ran it
+  userId        String?
+
+  // Execution details
+  sandboxImage  String?       // Docker image used
+  command       String?        @db.Text
+  args          Json?          // Execution arguments
+
+  // Result
+  result        SandboxResult @default(QUEUED)
+  exitCode     Int?
+  stdout       String?        @db.Text
+  stderr       String?        @db.Text
+
+  // Resource usage
+  durationMs   Int?           // Execution time in milliseconds
+  memoryUsageMb Decimal?      @db.Decimal(10, 2)
+  cpuUsagePercent Decimal?    @db.Decimal(5, 2)
+
+  // Error info
+  errorCode    String?
+  errorMessage String?
+
+  // Network access
+  networkMode  String?        // none, restricted, controlled, full
+  outboundAllowed Boolean?
+
+  // Timestamps
+  queuedAt     DateTime       @default(now()) @db.Timestamp(0)
+  startedAt    DateTime?
+  completedAt  DateTime?
+
+  @@index([assetId])
+  @@index([userId])
+  @@index([result])
+  @@index([queuedAt])
+}
+
+// =============================================================================
+// NOTIFICATIONS
+// =============================================================================
+
+model Notification {
+  id          String             @id @default(cuid())
+  userId      String
+  user        User               @relation(fields: [userId], references: [id])
+
+  type        String             // e.g., "asset_published", "new_review", "payout_received"
+  title       String
+  message     String             @db.Text
+
+  // Delivery
+  channels    NotificationChannel[]
+  status      NotificationStatus @default(UNREAD)
+
+  // Action link
+  actionUrl   String?
+  actionLabel String?
+
+  // Reference
+  referenceId String?           // Related entity ID
+  referenceType String?         // Related entity type
+
+  readAt      DateTime?
+  createdAt   DateTime          @default(now()) @db.Timestamp(0)
+
+  @@index([userId])
+  @@index([status])
+  @@index([createdAt])
+  @@index([type])
+}
+
+model NotificationPreference {
+  id           String             @id @default(cuid())
+  userId       String
+  user         User               @relation(fields: [userId], references: [id])
+
+  type         String             // Notification type pattern
+  channel      NotificationChannel
+  isEnabled    Boolean            @default(true)
+
+  // Email-specific
+  emailFrequency String?         // immediate, daily, weekly
+
+  createdAt    DateTime           @default(now()) @db.Timestamp(0)
+  updatedAt   DateTime           @updatedAt @db.Timestamp(0)
+
+  @@unique([userId, type, channel])
+  @@index([userId])
+}
+
+// =============================================================================
+// FAVORITES / WATCHLIST
+// =============================================================================
+
+model Favorite {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  assetId   String
+  asset     Asset    @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now()) @db.Timestamp(0)
+
+  @@unique([userId, assetId])
+  @@index([userId])
+  @@index([assetId])
+}
+
+// =============================================================================
+// SELLER DASHBOARD DATA
+// =============================================================================
+
+model SellerEarningsSummary {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id])
+
+  periodStart DateTime
+  periodEnd   DateTime
+  periodType  String   // "daily", "monthly"
+
+  // Earnings breakdown
+  grossEarnings  Decimal @db.Decimal(14, 2)
+  platformFees   Decimal @db.Decimal(14, 2)
+  netEarnings   Decimal @db.Decimal(14, 2)
+
+  // Counts
+  totalSales   Int
+  totalRefunds Int
+  refundAmount Decimal @db.Decimal(14, 2)
+
+  createdAt    DateTime @default(now()) @db.Timestamp(0)
+
+  @@index([userId])
+  @@index([periodStart])
+  @@index([periodEnd])
+  @@unique([userId, periodStart, periodType])
+}
+
+model SellerTaxInfo {
+  id           String   @id @default(cuid())
+  userId       String   @unique
+  user         User     @relation(fields: [userId], references: [id])
+
+  // Tax identification
+  taxId        String?
+  taxIdType    String?  // "EIN", "SSN", "VAT"
+
+  // Business info
+  businessName String?
+  businessAddress String? @db.Text
+
+  // Bank info (encrypted)
+  bankName     String?
+  bankAccount  String?  // Encrypted
+  bankRouting  String?  // Encrypted
+
+  // Tax documents
+  w9OnFile     Boolean @default(false)
+  w9FiledAt    DateTime?
+
+  createdAt    DateTime @default(now()) @db.Timestamp(0)
+  updatedAt    DateTime @updatedAt @db.Timestamp(0)
+}
+
+model SellerProfile {
+  id           String   @id @default(cuid())
+  userId       String   @unique
+  user         User     @relation(fields: [userId], references: [id])
+
+  // Public seller profile
+  displayName  String?
+  tagline      String?
+  bio          String?  @db.Text
+  website      String?
+  socialLinks  Json?    // { twitter, github, linkedin }
+
+  // Stats
+  totalAssets  Int      @default(0)
+  totalSales   Int      @default(0)
+  avgRating    Decimal? @db.Decimal(3, 2)
+
+  createdAt    DateTime @default(now()) @db.Timestamp(0)
+  updatedAt    DateTime @updatedAt @db.Timestamp(0)
+}
+
+// =============================================================================
+// USER PREFERENCES
+// =============================================================================
+
+model UserCategoryPreference {
+  id           String   @id @default(cuid())
+  userId       String
+  categoryId   String
+  preference   String   // "favorite", "ignored", "default"
+
+  createdAt    DateTime @default(now()) @db.Timestamp(0)
+
+  @@unique([userId, categoryId])
+  @@index([userId])
+}
+
+// =============================================================================
+// TENANT (Multi-tenancy for white-label)
+// =============================================================================
+
+model Tenant {
+  id           String    @id @default(cuid())
+  name         String
+  slug         String    @unique
+  domain       String?   // Custom domain
+
+  // Branding
+  logo         String?
+  primaryColor String?
+
+  // Settings
+  settings     Json?     // Tenant-specific settings
+
+  isActive     Boolean   @default(true)
+
+  createdAt    DateTime  @default(now()) @db.Timestamp(0)
+  updatedAt    DateTime  @updatedAt @db.Timestamp(0)
+
+  @@index([slug])
+}
+
+
+// =============================================================================
+// PERFORMANCE INDEXES (PostgreSQL-specific)
+// =============================================================================
+// These are additional indexes optimized for common query patterns.
+// Apply manually after initial migration if needed:
+//
+// CREATE INDEX CONCURRENTLY idx_assets_published_category
+//   ON assets (category_id, status, published_at DESC)
+//   WHERE status = 'PUBLISHED';
+//
+// CREATE INDEX CONCURRENTLY idx_assets_seller_published
+//   ON assets (seller_id, status, published_at DESC)
+//   WHERE status = 'PUBLISHED';
+//
+// CREATE INDEX CONCURRENTLY idx_orders_user_pending
+//   ON orders (user_id, status)
+//   WHERE status IN ('PENDING', 'PROCESSING');
+//
+// CREATE INDEX CONCURRENTLY idx_wallet_user_balance
+//   ON wallet_transactions (user_id, created_at DESC)
+//   INCLUDE (balance_after);
+// =============================================================================
